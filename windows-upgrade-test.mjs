@@ -11,11 +11,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const check = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 const step = (m) => console.log('step ' + new Date().toISOString().slice(11, 19) + ' ' + m);
 // If anything hangs, say what is running and stop instead of waiting for ever.
-const limit = (name, promise, ms = 240000) => Promise.race([promise, sleep(ms).then(() => {
-  console.log('FAIL timed out: ' + name);
-  console.log(execFileSync('powershell', ['-Command', "Get-Process | Where-Object { $_.ProcessName -match 'DerivedPOS|Setup|Un_|old-uninstaller|Au_' -or $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + ' | ' + $_.MainWindowTitle }"]).toString());
-  process.exit(1);
-})]);
+const limit = async (name, promise, ms = 240000) => {
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('timed out: ' + name)), ms); });
+  try {
+    return await Promise.race([promise, late]);
+  } catch (e) {
+    console.log('FAIL ' + e.message);
+    console.log(execFileSync('powershell', ['-ExecutionPolicy', 'Bypass', '-File', 'windows-look.ps1']).toString());
+    process.exit(1);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 const run = (file, args) => new Promise((ok, no) => spawn(file, args, { stdio: 'inherit' }).on('error', no).on('exit', (c) => (c ? no(new Error('installer exit ' + c)) : ok())));
 const appExe = () => ['derivedpos', 'DerivedPOS'].map((d) => path.join(process.env.LOCALAPPDATA, 'Programs', d, 'DerivedPOS.exe')).find((p) => fs.existsSync(p));
 let port = 9222;
