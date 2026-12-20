@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         old: [test-first, test-late, test-old]
-        mode: [closed, running]
+        mode: [closed, running, clicked]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
