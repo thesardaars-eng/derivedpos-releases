@@ -9,6 +9,14 @@ import { chromium } from 'playwright';
 const [oldSetup, newSetup, newVersion] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const check = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+const step = (m) => console.log('step ' + new Date().toISOString().slice(11, 19) + ' ' + m);
+// If anything hangs, say what is running and stop instead of waiting for ever.
+const limit = (name, promise, ms = 240000) => Promise.race([promise, sleep(ms).then(() => {
+  console.log('FAIL timed out: ' + name);
+  console.log(execFileSync('powershell', ['-Command', "Get-Process | Where-Object { $_.ProcessName -match 'DerivedPOS|Setup|Un_|old-uninstaller|Au_' -or $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + ' | ' + $_.MainWindowTitle }"]).toString());
+  process.exit(1);
+})]);
+const run = (file, args) => new Promise((ok, no) => spawn(file, args, { stdio: 'inherit' }).on('error', no).on('exit', (c) => (c ? no(new Error('installer exit ' + c)) : ok())));
 const appExe = () => ['derivedpos', 'DerivedPOS'].map((d) => path.join(process.env.LOCALAPPDATA, 'Programs', d, 'DerivedPOS.exe')).find((p) => fs.existsSync(p));
 let port = 9222;
 
@@ -50,18 +58,22 @@ const READ = async () => {
   return out;
 };
 
-execFileSync(oldSetup, ['/S'], { stdio: 'inherit' });
+await limit('old installer', run(oldSetup, ['/S']));
 await sleep(8000);
 check(!!appExe(), 'old version installed');
 let x = await open();
 console.log('old app address:', x.page.url().slice(0, 40));
 const fromFile = x.page.url().startsWith('file:');
-const firstId = await x.page.evaluate(SEED);
-const before = await x.page.evaluate(READ);
+step('adding records');
+const firstId = await limit('adding records', x.page.evaluate(SEED));
+step('reading records');
+const before = await limit('reading records', x.page.evaluate(READ));
 await sleep(3000);
-if (process.env.MODE !== 'running') await x.close();
+if (process.env.MODE !== 'running') { step('closing old app'); await limit('closing old app', x.close()); }
+step('running new installer');
 
-execFileSync(newSetup, ['--updated', '/S'], { stdio: 'inherit' });
+await limit('new installer', run(newSetup, ['--updated', '/S']));
+step('new installer finished');
 await sleep(15000);
 if (process.env.MODE === 'running') {
   const running = execFileSync('tasklist', ['/FI', 'IMAGENAME eq DerivedPOS.exe']).toString();
@@ -69,10 +81,11 @@ if (process.env.MODE === 'running') {
 }
 
 for (const round of [1, 2]) {
-  x = await open();
+  step('starting new app ' + round);
+  x = await limit('starting new app', open());
   const version = await x.page.evaluate(() => window.derivedDesktop.getVersion());
   check(version === newVersion, `start ${round}: version ${version}`);
-  const after = await x.page.evaluate(READ);
+  const after = await limit('reading upgraded records', x.page.evaluate(READ));
   check(after.sales.length === 300 && after.sale_items.length === 300, `start ${round}: sales ${after.sales.length}, lines ${after.sale_items.length}`);
   for (const s of ['sales', 'sale_items', 'customers', 'payments']) check(JSON.stringify(after[s]) === JSON.stringify(before[s]), `start ${round}: ${s} identical`);
   check(after.products.length === before.products.length && after.products.find((p) => p.id === firstId).price_per_unit === 12345, `start ${round}: products and changed price kept`);
