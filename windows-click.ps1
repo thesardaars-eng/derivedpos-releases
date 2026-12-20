@@ -12,6 +12,11 @@ while (-not $p.HasExited -and (Get-Date) -lt $end) {
     $shell.SendKeys('{ENTER}')
   }
 }
-if (-not $p.HasExited) { "installer did not finish"; exit 1 }
+if (-not $p.HasExited) {
+  "installer did not finish"
+  & powershell -ExecutionPolicy Bypass -File windows-look.ps1
+  Stop-Process -Id $p.Id -Force
+  exit 1
+}
 "installer finished with code $($p.ExitCode)"
 exit $p.ExitCode
