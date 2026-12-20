@@ -66,7 +66,10 @@ const READ = async () => {
   return out;
 };
 
-await limit('old installer', run(oldSetup, ['/S']));
+for (let attempt = 1; ; attempt++) {
+  try { execFileSync(oldSetup, ['/S'], { stdio: 'inherit', timeout: 240000 }); break; }
+  catch (e) { console.log(`old installer attempt ${attempt}: ${e.message}`); if (attempt === 3) throw e; await sleep(10000); }
+}
 await sleep(8000);
 check(!!appExe(), 'old version installed');
 let x = await open();
