@@ -10,6 +10,14 @@ jobs:
       matrix:
         old: [test-first, test-late, test-old]
         mode: [closed, running, clicked]
+        scope: [user]
+        history: [clean]
+        include:
+          - { old: test-first, mode: clicked, scope: user, history: failed }
+          - { old: test-first, mode: clicked, scope: user, history: damaged }
+          - { old: test-first, mode: clicked, scope: allusers, history: clean }
+          - { old: test-first, mode: clicked, scope: allusers, history: failed }
+          - { old: test-late, mode: clicked, scope: allusers, history: clean }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,13 +30,21 @@ jobs:
       - run: gh release download v1.2.1 -p "*.exe" -D new
         env:
           GH_TOKEN: ${{ github.token }}
+      - if: matrix.history == 'failed'
+        run: gh release download test-old -p "*.exe" -D blocked
+        env:
+          GH_TOKEN: ${{ github.token }}
       - shell: pwsh
         env:
           MODE: ${{ matrix.mode }}
-        run: node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.2.1
+          SCOPE: ${{ matrix.scope }}
+          HISTORY: ${{ matrix.history }}
+        run: |
+          if (Test-Path blocked) { $env:BLOCKED_SETUP = (Get-Item blocked\*.exe).FullName }
+          node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.2.1
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: screen-${{ matrix.old }}-${{ matrix.mode }}
+          name: screen-${{ matrix.old }}-${{ matrix.mode }}-${{ matrix.scope }}-${{ matrix.history }}
           path: screen.png
           if-no-files-found: ignore
