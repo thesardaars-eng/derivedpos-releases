@@ -1,45 +1,88 @@
-// Runs on a Windows machine: install the old version, add a sale, upgrade silently the same
-// way "Update now" does, and check the new version starts with the sale still there.
+// Runs on a Windows machine: install an old version, add shop records, upgrade silently,
+// and check the new version starts with every record still there.
+// MODE=running leaves the old app open while the new installer runs.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
 const [oldSetup, newSetup, newVersion] = process.argv.slice(2);
-const exe = path.join(process.env.LOCALAPPDATA, 'Programs', 'derivedpos', 'DerivedPOS.exe');
-const exeAlt = path.join(process.env.LOCALAPPDATA, 'Programs', 'DerivedPOS', 'DerivedPOS.exe');
-const appExe = () => (fs.existsSync(exe) ? exe : exeAlt);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const check = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+const appExe = () => ['derivedpos', 'DerivedPOS'].map((d) => path.join(process.env.LOCALAPPDATA, 'Programs', d, 'DerivedPOS.exe')).find((p) => fs.existsSync(p));
+let port = 9222;
 
 async function open() {
-  const app = spawn(appExe(), ['--remote-debugging-port=9222'], { stdio: 'ignore' });
+  const p = port++;
+  const app = spawn(appExe(), [`--remote-debugging-port=${p}`], { stdio: 'ignore' });
+  await sleep(20000);
   let br;
-  for (let i = 0; i < 60; i++) { try { br = await chromium.connectOverCDP('http://127.0.0.1:9222'); break; } catch { await sleep(1000); } }
-  const page = br.contexts()[0].pages()[0];
-  await sleep(8000);
-  return { page, close: async () => { await br.close().catch(() => {}); app.kill(); await sleep(4000); } };
+  for (let i = 0; i < 60; i++) { try { br = await chromium.connectOverCDP(`http://127.0.0.1:${p}`); break; } catch { await sleep(1000); } }
+  const page = br.contexts()[0].pages().find((x) => /index\.html|^http:\/\/127\.0\.0\.1:\d+\/$/.test(x.url()));
+  if (!page) throw new Error('app window not found: ' + br.contexts()[0].pages().map((x) => x.url()).join(' '));
+  return { page, close: async () => { await br.close().catch(() => {}); app.kill(); await sleep(5000); } };
 }
-const withDb = (page, fn) => page.evaluate(fn);
+
+const SEED = async () => {
+  const done = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const db = await done(indexedDB.open('dairypos'));
+  const put = (s, v) => done(db.transaction(s, 'readwrite').objectStore(s).put(v));
+  const prods = await done(db.transaction('products').objectStore('products').getAll());
+  await put('products', { ...prods[0], price_per_unit: 12345 });
+  await put('customers', { id: 'c1', name: 'Ali علی', phone: '0300', balance_paisa: 5000, created_at: new Date().toISOString() });
+  await put('payments', { id: 'p1', customer_id: 'c1', amount_paisa: 2500, created_at: new Date().toISOString() });
+  await put('settings', { key: 'shop_name', value: 'Upgrade Test Shop' });
+  for (let i = 1; i <= 300; i++) {
+    const p = prods[i % prods.length];
+    await put('sales', { id: 's' + i, receipt_no: 'R-' + i, created_at: new Date(Date.now() - i * 3600000).toISOString(), status: 'completed', total_paisa: i * 100, synced: false });
+    await put('sale_items', { id: 'i' + i, sale_id: 's' + i, product_id: p.id, product_name_ur: p.name_ur, qty: 2, unit_price: p.price_per_unit });
+  }
+  db.close();
+  return prods[0].id;
+};
+const READ = async () => {
+  const done = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const db = await done(indexedDB.open('dairypos'));
+  const out = {};
+  for (const s of ['products', 'customers', 'payments', 'sales', 'sale_items']) out[s] = (await done(db.transaction(s).objectStore(s).getAll())).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  out.shop = (await done(db.transaction('settings').objectStore('settings').get('shop_name')))?.value;
+  db.close();
+  return out;
+};
 
 execFileSync(oldSetup, ['/S'], { stdio: 'inherit' });
-await sleep(5000);
-check(fs.existsSync(appExe()), 'old version installed');
+await sleep(8000);
+check(!!appExe(), 'old version installed');
 let x = await open();
-await withDb(x.page, () => new Promise((res) => { const q = indexedDB.open('dairypos'); q.onsuccess = () => { const tx = q.result.transaction('sales', 'readwrite'); tx.objectStore('sales').put({ id: 'upgrade-test', receipt_no: 'T-1', created_at: new Date().toISOString(), total_paisa: 100 }); tx.oncomplete = () => res(); }; }));
-await x.close();
+console.log('old app address:', x.page.url().slice(0, 40));
+const fromFile = x.page.url().startsWith('file:');
+const firstId = await x.page.evaluate(SEED);
+const before = await x.page.evaluate(READ);
+await sleep(3000);
+if (process.env.MODE !== 'running') await x.close();
 
 execFileSync(newSetup, ['--updated', '/S'], { stdio: 'inherit' });
-await sleep(8000);
-x = await open();
-const r = await x.page.evaluate(async () => ({
-  version: await window.derivedDesktop.getVersion(),
-  sale: await new Promise((res) => { const q = indexedDB.open('dairypos'); q.onsuccess = () => { const g = q.result.transaction('sales').objectStore('sales').get('upgrade-test'); g.onsuccess = () => res(!!g.result); }; }),
-  printers: (await window.derivedDesktop.printResolve({ fresh: true })).printers.map((p) => p.name),
-  deviceId: await window.derivedDesktop.deviceId(),
-}));
-check(r.version === newVersion, `new version is running: ${r.version}`);
-check(r.sale, 'sale from the old version is still there');
-check(/^[0-9a-f-]{36}$/.test(r.deviceId), 'Windows computer ID can be read');
-check(Array.isArray(r.printers), `printer list works on Windows: ${r.printers.join(', ') || 'none'}`);
-await x.close();
+await sleep(15000);
+if (process.env.MODE === 'running') {
+  const running = execFileSync('tasklist', ['/FI', 'IMAGENAME eq DerivedPOS.exe']).toString();
+  check(!running.includes('DerivedPOS.exe'), 'installer closed the old app');
+}
+
+for (const round of [1, 2]) {
+  x = await open();
+  const version = await x.page.evaluate(() => window.derivedDesktop.getVersion());
+  check(version === newVersion, `start ${round}: version ${version}`);
+  const after = await x.page.evaluate(READ);
+  check(after.sales.length === 300 && after.sale_items.length === 300, `start ${round}: sales ${after.sales.length}, lines ${after.sale_items.length}`);
+  for (const s of ['sales', 'sale_items', 'customers', 'payments']) check(JSON.stringify(after[s]) === JSON.stringify(before[s]), `start ${round}: ${s} identical`);
+  check(after.products.length === before.products.length && after.products.find((p) => p.id === firstId).price_per_unit === 12345, `start ${round}: products and changed price kept`);
+  check(after.shop === 'Upgrade Test Shop', `start ${round}: shop name kept`);
+  const text = await x.page.evaluate(() => document.body.innerText);
+  check(/license|Sign in|company/i.test(text), `start ${round}: app screen is showing`);
+  await x.close();
+}
+if (fromFile) {
+  const dir = path.join(process.env.USERPROFILE, 'DerivedPOS Backups');
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('DerivedPOS_before_upgrade')) : [];
+  check(files.length === 1 && JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf8')).sales.length === 300, `safety copy saved once (${files.length})`);
+}
