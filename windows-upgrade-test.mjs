@@ -25,7 +25,12 @@ const limit = async (name, promise, ms = 240000) => {
   }
 };
 const run = (file, args) => new Promise((ok, no) => spawn(file, args, { stdio: 'inherit' }).on('error', no).on('exit', (c) => (c ? no(new Error('installer exit ' + c)) : ok())));
-const appExe = () => ['derivedpos', 'DerivedPOS'].map((d) => path.join(process.env.LOCALAPPDATA, 'Programs', d, 'DerivedPOS.exe')).find((p) => fs.existsSync(p));
+// SCOPE=allusers: the old version was installed for everyone on the computer.
+// HISTORY=failed: a newer installer already got stuck and was closed (BLOCKED_SETUP).
+// HISTORY=damaged: an earlier attempt left the old program half removed.
+const roots = [path.join(process.env.LOCALAPPDATA, 'Programs'), process.env.ProgramFiles];
+const appExe = () => roots.flatMap((r) => ['derivedpos', 'DerivedPOS'].map((d) => path.join(r, d, 'DerivedPOS.exe'))).find((p) => fs.existsSync(p));
+const everyone = process.env.SCOPE === 'allusers' ? ['/allusers'] : [];
 let port = 9222;
 
 async function open() {
@@ -67,11 +72,12 @@ const READ = async () => {
 };
 
 for (let attempt = 1; ; attempt++) {
-  try { execFileSync(oldSetup, ['/S'], { stdio: 'inherit', timeout: 240000 }); break; }
+  try { execFileSync(oldSetup, ['/S', ...everyone], { stdio: 'inherit', timeout: 240000 }); break; }
   catch (e) { console.log(`old installer attempt ${attempt}: ${e.message}`); if (attempt === 3) throw e; await sleep(10000); }
 }
 await sleep(8000);
 check(!!appExe(), 'old version installed');
+console.log('installed in: ' + path.dirname(appExe()));
 let x = await open();
 console.log('old app address:', x.page.url().slice(0, 40));
 const fromFile = x.page.url().startsWith('file:');
@@ -81,6 +87,20 @@ step('reading records');
 const before = await limit('reading records', x.page.evaluate(READ));
 await sleep(3000);
 if (process.env.MODE !== 'running') { step('closing old app'); await limit('closing old app', x.close()); }
+if (process.env.HISTORY === 'failed') {
+  step('an earlier upgrade attempt, closed while stuck');
+  const blocked = spawn(process.env.BLOCKED_SETUP, ['/S'], { stdio: 'ignore' });
+  await sleep(90000);
+  console.log('note: earlier attempt ' + (blocked.exitCode === null ? 'was still stuck, closing it' : 'ended with code ' + blocked.exitCode));
+  try { execFileSync('taskkill', ['/PID', String(blocked.pid), '/F', '/T']); } catch { /* already gone */ }
+  await sleep(5000);
+}
+if (process.env.HISTORY === 'damaged') {
+  step('damaging the old program files');
+  const dir = path.dirname(appExe());
+  fs.rmSync(path.join(dir, 'resources'), { recursive: true, force: true });
+  fs.rmSync(path.join(dir, 'DerivedPOS.exe'), { force: true });
+}
 step('running new installer');
 
 if (process.env.MODE === 'clicked') {
@@ -88,7 +108,7 @@ if (process.env.MODE === 'clicked') {
   await sleep(10000);
   // The last page starts the app; close it so the test can open it itself.
   try { execFileSync('taskkill', ['/IM', 'DerivedPOS.exe', '/F', '/T']); check(true, 'app opened by itself after installing'); } catch { console.log('note: app was not started by the installer'); }
-} else await limit('new installer', run(newSetup, ['--updated', '/S']));
+} else await limit('new installer', run(newSetup, ['--updated', '/S', ...everyone]));
 step('new installer finished');
 await sleep(15000);
 if (process.env.MODE === 'running') {
