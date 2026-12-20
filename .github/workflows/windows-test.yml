@@ -1,0 +1,21 @@
+name: windows-upgrade-test
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm i playwright@1
+      - run: gh release download test-old -p "*.exe" -D old
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release download v1.2.0 -p "*.exe" -D new
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - shell: pwsh
+        run: node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.2.0
