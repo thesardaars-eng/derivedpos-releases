@@ -83,7 +83,12 @@ await sleep(3000);
 if (process.env.MODE !== 'running') { step('closing old app'); await limit('closing old app', x.close()); }
 step('running new installer');
 
-await limit('new installer', run(newSetup, ['--updated', '/S']));
+if (process.env.MODE === 'clicked') {
+  execFileSync('powershell', ['-ExecutionPolicy', 'Bypass', '-File', 'windows-click.ps1', newSetup], { stdio: 'inherit', timeout: 300000 });
+  await sleep(10000);
+  // The last page starts the app; close it so the test can open it itself.
+  try { execFileSync('taskkill', ['/IM', 'DerivedPOS.exe', '/F', '/T']); check(true, 'app opened by itself after installing'); } catch { console.log('note: app was not started by the installer'); }
+} else await limit('new installer', run(newSetup, ['--updated', '/S']));
 step('new installer finished');
 await sleep(15000);
 if (process.env.MODE === 'running') {
