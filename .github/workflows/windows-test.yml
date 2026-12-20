@@ -26,3 +26,9 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
         run: node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.2.1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: screen-${{ matrix.old }}-${{ matrix.mode }}
+          path: screen.png
+          if-no-files-found: ignore
