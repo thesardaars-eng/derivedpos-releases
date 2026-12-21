@@ -27,7 +27,7 @@ jobs:
       - run: gh release download ${{ matrix.old }} -p "*.exe" -D old
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: gh release download v1.2.1 -p "*.exe" -D new
+      - run: gh release download v1.3.0 -p "*.exe" -D new
         env:
           GH_TOKEN: ${{ github.token }}
       - if: matrix.history == 'failed'
@@ -41,7 +41,7 @@ jobs:
           HISTORY: ${{ matrix.history }}
         run: |
           if (Test-Path blocked) { $env:BLOCKED_SETUP = (Get-Item blocked\*.exe).FullName }
-          node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.2.1
+          node windows-upgrade-test.mjs (Get-Item old\*.exe).FullName (Get-Item new\*.exe).FullName 1.3.0
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
